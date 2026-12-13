@@ -15,6 +15,8 @@ public static class TransicionSetup
 {
     const string ScenePath = "Assets/Scenes/Escenario1.unity";
     const string PanelName = "Panel_IrEscena2";
+    const float AnchoPanel = 0.6f;      // m
+    const float DistanciaPanel = 0.55f; // m (alcance del brazo)
 
     [MenuItem("Herramientas/Paciente/Crear panel IR A ESCENA 2")]
     static void Menu() { if (Apply()) EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene()); }
@@ -47,8 +49,18 @@ public static class TransicionSetup
         var panel = Object.Instantiate(src);
         panel.name = PanelName;
         panel.transform.SetSiblingIndex(src.transform.GetSiblingIndex() + 1);
-        panel.transform.localScale = src.transform.localScale * 1.25f;
         panel.SetActive(false);
+        // Al alcance de la mano (el botón se presiona con el dedo): panel de ~60 cm de ancho a 55 cm de la cabeza.
+        var prt0 = panel.GetComponent<RectTransform>();
+        float anchoActual = prt0 ? prt0.rect.width * panel.transform.lossyScale.x : 1f;
+        if (anchoActual > 1e-4f) panel.transform.localScale *= AnchoPanel / anchoActual;
+        var lazy = panel.GetComponent<LazyFollowPanel>();
+        if (lazy)
+        {
+            var lso = new SerializedObject(lazy);
+            var dp = lso.FindProperty("distanceFromHead"); if (dp != null) dp.floatValue = DistanciaPanel;
+            lso.ApplyModifiedPropertiesWithoutUndo();
+        }
 
         var textos = panel.GetComponentsInChildren<TMP_Text>(true);
         var titulo = textos.FirstOrDefault(t => t.name == "Title");
@@ -61,22 +73,48 @@ public static class TransicionSetup
             cuerpo.alignment = TextAlignmentOptions.Center;
         }
 
-        // 2) El botón VOLVER pasa a ser INGRESAR (sin su acción de cerrar el panel)
+        // 2) El botón de UI (VOLVER) no se puede tocar en VR: esta escena solo tiene interacción con el dedo
+        //    (PokeInteractable), sin rayos. Se quita y se pone un clon del botón táctil A de la tablet.
         var cerrar = panel.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == "Cerrar_X");
-        if (!cerrar) { Debug.LogError("[TRANSICION] No encontré el botón Cerrar_X/VOLVER en el panel"); Object.DestroyImmediate(panel); return false; }
-        cerrar.name = "Btn_Ingresar";
-        var boton = cerrar.GetComponentInChildren<Button>(true);
-        if (!boton) { Debug.LogError("[TRANSICION] Btn_Ingresar no tiene Button"); Object.DestroyImmediate(panel); return false; }
-        boton.onClick = new Button.ButtonClickedEvent();
-        var bc = cerrar.GetComponents<MonoBehaviour>().FirstOrDefault(m => m && m.GetType().Name == "ButtonController");
-        if (bc)
+        if (cerrar) Object.DestroyImmediate(cerrar.gameObject);
+
+        var origen = flujo.opcionA ? flujo.opcionA.transform : null;
+        var tablet = flujo.tablet ? flujo.tablet.transform : null;
+        if (!origen || !tablet) { Debug.LogError("[TRANSICION] Falta el botón A o la tablet en FlujoEscenario1"); Object.DestroyImmediate(panel); return false; }
+
+        var btn = Object.Instantiate(origen.gameObject);
+        btn.name = "Btn_Ingresar";
+        btn.SetActive(true);
+        // Orientación: el texto del botón mira igual que el texto del panel (hacia el usuario). Mismo tamaño real que el botón A.
+        btn.transform.SetParent(panel.transform, false);
+        var textoBtn = btn.GetComponentsInChildren<TMP_Text>(true).FirstOrDefault();
+        var refPanel = titulo ? titulo.transform : panel.transform;
+        if (textoBtn)
         {
-            var bso = new SerializedObject(bc);
-            var tp = bso.FindProperty("text"); if (tp != null) { tp.stringValue = "INGRESAR"; bso.ApplyModifiedPropertiesWithoutUndo(); }
+            var tRel = Quaternion.Inverse(btn.transform.rotation) * textoBtn.transform.rotation;
+            btn.transform.rotation = refPanel.rotation * Quaternion.Inverse(tRel);
         }
-        var bt = cerrar.GetComponentsInChildren<TMP_Text>(true).FirstOrDefault();
-        if (bt) bt.text = "INGRESAR";
-        if (cerrar is RectTransform rt && rt.sizeDelta.x < 200) rt.sizeDelta = new Vector2(200, rt.sizeDelta.y);
+        else btn.transform.rotation = panel.transform.rotation;
+        var ls = panel.transform.lossyScale;
+        btn.transform.localScale = new Vector3(origen.lossyScale.x / ls.x, origen.lossyScale.y / ls.y, origen.lossyScale.z / ls.z);
+        var prt = panel.GetComponent<RectTransform>();
+        float yAbajo = prt ? prt.rect.yMin + prt.rect.height * 0.22f : 0f;
+        float haciaUsuario = 0.015f / Mathf.Max(ls.z, 1e-6f); // 1,5 cm delante del panel
+        btn.transform.localPosition = new Vector3(0f, yAbajo, -haciaUsuario);
+
+        // Texto y sin las acciones del botón A (las respuestas se registran por código, pero por si acaso)
+        foreach (var tmp in btn.GetComponentsInChildren<TMP_Text>(true)) { tmp.text = "INGRESAR"; tmp.alignment = TextAlignmentOptions.Center; EditorUtility.SetDirty(tmp); }
+        int eventosLimpiados = 0;
+        foreach (var c in btn.GetComponentsInChildren<MonoBehaviour>(true))
+        {
+            if (!c) continue;
+            var cso = new SerializedObject(c); var it = cso.GetIterator(); bool cambio = false;
+            while (it.Next(true))
+                if (it.name == "m_Calls" && it.isArray && it.arraySize > 0) { eventosLimpiados += it.arraySize; it.arraySize = 0; cambio = true; }
+            if (cambio) cso.ApplyModifiedPropertiesWithoutUndo();
+        }
+        foreach (var pi in btn.GetComponentsInChildren<Oculus.Interaction.PokeInteractable>(true)) pi.enabled = true;
+        var boton = btn;
 
         // 3) Controlador de la transición
         var go = new GameObject("TransicionEscenario2");
@@ -84,9 +122,10 @@ public static class TransicionSetup
         tr.flujo = flujo;
         tr.panel = panel;
         tr.botonIngresar = boton;
+        tr.distancia = DistanciaPanel;
 
         foreach (var c in new Object[] { panel, go, tr }) EditorUtility.SetDirty(c);
-        Debug.Log($"[TRANSICION] Creado {PanelName} (título={(titulo ? "ok" : "NO")}, texto={(cuerpo ? "ok" : "NO")}, botón=ok) y TransicionEscenario2.");
+        Debug.Log($"[TRANSICION] Creado {PanelName} (título={(titulo ? "ok" : "NO")}, texto={(cuerpo ? "ok" : "NO")}, botón táctil=ok, eventos copiados limpiados={eventosLimpiados}) y TransicionEscenario2. Guarda la escena (Ctrl+S).");
         return true;
     }
 }

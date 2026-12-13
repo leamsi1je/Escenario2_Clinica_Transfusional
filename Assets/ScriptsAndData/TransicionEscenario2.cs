@@ -1,4 +1,5 @@
 using System.Collections;
+using Oculus.Interaction;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -20,56 +21,104 @@ public class TransicionEscenario2 : MonoBehaviour
     public FlujoEscenario1 flujo;
     [Tooltip("Panel grande \"IR A ESCENA 2\" (empieza oculto)")]
     public GameObject panel;
-    public Button botonIngresar;
+    [Tooltip("Botón INGRESAR: botón táctil (PokeInteractable, como los de la tablet) o Button de UI")]
+    public GameObject botonIngresar;
 
     [Header("Escenario 2")]
     [Tooltip("Nombre de la escena del Escenario 2 (debe estar en Build Settings)")]
     public string escena2 = "Escena_nueva";
     [Tooltip("Segundos entre registrar la respuesta y mostrar el panel")]
     public float esperaTrasRespuesta = 3f;
-    [Tooltip("Distancia del panel frente a la cabeza (m)")]
-    public float distancia = 1.3f;
+    [Tooltip("Distancia del panel frente a la cabeza (m). Debe quedar al alcance de la mano: el botón se presiona con el dedo.")]
+    public float distancia = 0.55f;
 
     [Header("Pruebas en el Editor")]
     [Tooltip("Automático: sin visor activo = Doctor (salta al Escenario 2), con visor = Estudiante. " +
              "Elige Estudiante para probar el Escenario 1 en el Editor sin visor.")]
     public RolEnEditor rolEnEditor = RolEnEditor.Automatico;
 
+    [Tooltip("Tiempo máximo para esperar a que el visor (Quest Link) termine de arrancar antes de decidir el rol")]
+    public float esperaMaximaVisor = 4f;
+
     bool cargando;
+
+    // Escenas sin iluminación horneada (Lighting Data) quedan con luz ambiental negra cuando se cargan
+    // desde otra escena (en el Editor y en el Quest). Se recalcula el ambiente del cielo en cada carga.
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    static void RegistrarLuzAmbiental()
+    {
+        SceneManager.sceneLoaded -= RecalcularLuzAmbiental;
+        SceneManager.sceneLoaded += RecalcularLuzAmbiental;
+    }
+
+    static void RecalcularLuzAmbiental(Scene escena, LoadSceneMode modo)
+    {
+        if (modo == LoadSceneMode.Single) DynamicGI.UpdateEnvironment();
+    }
 
     void Awake()
     {
         if (panel) panel.SetActive(false);
-        if (EsDoctor())
+    }
+
+    IEnumerator Start()
+    {
+        if (flujo) flujo.AlResponder += _ => StartCoroutine(MostrarLuego());
+        else Debug.LogWarning("[Transición] Falta la referencia a FlujoEscenario1", this);
+        SuscribirBoton();
+        OVRManager.HMDMounted += AlPonerseVisor;
+
+        bool doctor = false;
+        yield return DecidirRol(r => doctor = r);
+        if (doctor)
         {
-            Debug.Log("[Transición] Rol Doctor: se omite el Escenario 1 y se carga " + escena2);
+            Debug.Log("[Transición] Rol Doctor (sin visor): se omite el Escenario 1 y se carga " + escena2);
             Cargar();
         }
     }
 
-    void Start()
+    IInteractableView pokeView;
+    void AlCambiarPoke(InteractableStateChangeArgs a) { if (a.NewState == InteractableState.Select) Ingresar(); }
+
+    void SuscribirBoton()
     {
-        if (cargando) return;
-        if (flujo) flujo.AlResponder += _ => StartCoroutine(MostrarLuego());
-        else Debug.LogWarning("[Transición] Falta la referencia a FlujoEscenario1", this);
-        if (botonIngresar) botonIngresar.onClick.AddListener(Ingresar);
-        else Debug.LogWarning("[Transición] Falta el botón INGRESAR", this);
-        OVRManager.HMDMounted += AlPonerseVisor;
+        if (!botonIngresar) { Debug.LogWarning("[Transición] Falta el botón INGRESAR", this); return; }
+        pokeView = botonIngresar.GetComponentInChildren<PokeInteractable>(true);
+        if (pokeView != null) pokeView.WhenStateChanged += AlCambiarPoke; // dedo, como los botones de la tablet
+        var ui = botonIngresar.GetComponentInChildren<Button>(true);
+        if (ui) ui.onClick.AddListener(Ingresar);
+        if (pokeView == null && !ui) Debug.LogWarning("[Transición] El botón INGRESAR no tiene PokeInteractable ni Button", this);
     }
 
-    void OnDestroy() => OVRManager.HMDMounted -= AlPonerseVisor;
+    void OnDestroy()
+    {
+        OVRManager.HMDMounted -= AlPonerseVisor;
+        if (pokeView != null) pokeView.WhenStateChanged -= AlCambiarPoke;
+    }
 
-    bool EsDoctor()
+    // Quest = Estudiante. En PC: si el visor (Link) llega a mostrar imagen = Estudiante; si no hay visor = Doctor.
+    // Se espera a que XR termine de arrancar: en el primer cuadro Link todavía no está listo.
+    IEnumerator DecidirRol(System.Action<bool> esDoctor)
     {
 #if UNITY_ANDROID && !UNITY_EDITOR
-        return false;
+        esDoctor(false);
+        yield break;
 #else
 #if UNITY_EDITOR
-        if (rolEnEditor == RolEnEditor.Doctor) return true;
-        if (rolEnEditor == RolEnEditor.Estudiante) return false;
+        if (rolEnEditor != RolEnEditor.Automatico) { esDoctor(rolEnEditor == RolEnEditor.Doctor); yield break; }
 #endif
-        var display = XRGeneralSettings.Instance?.Manager?.activeLoader?.GetLoadedSubsystem<XRDisplaySubsystem>();
-        return !(display != null && display.running);
+        float t = 0f;
+        while (t < esperaMaximaVisor)
+        {
+            var manager = XRGeneralSettings.Instance ? XRGeneralSettings.Instance.Manager : null;
+            var display = manager && manager.activeLoader ? manager.activeLoader.GetLoadedSubsystem<XRDisplaySubsystem>() : null;
+            if (display != null && display.running) { esDoctor(false); yield break; }
+            // XR ya intentó arrancar y no hay visor: no hace falta seguir esperando.
+            if (manager && manager.isInitializationComplete && !manager.activeLoader) break;
+            t += Time.unscaledDeltaTime;
+            yield return null;
+        }
+        esDoctor(true);
 #endif
     }
 
@@ -109,7 +158,8 @@ public class TransicionEscenario2 : MonoBehaviour
     {
         if (cargando) return;
         Debug.Log("[Transición] INGRESAR → " + escena2);
-        if (botonIngresar) botonIngresar.interactable = false;
+        if (botonIngresar)
+            foreach (var pi in botonIngresar.GetComponentsInChildren<PokeInteractable>(true)) pi.enabled = false;
         Cargar();
     }
 
