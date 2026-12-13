@@ -17,6 +17,30 @@ public static class TransicionSetup
     const string PanelName = "Panel_IrEscena2";
     const float AnchoPanel = 0.6f;      // m
     const float DistanciaPanel = 0.55f; // m (alcance del brazo)
+    const float EscalaBoton = 1.5f;     // botón INGRESAR 1,5 veces el botón A de la tablet
+    const float SeparacionBoton = 0.025f; // m entre el borde del panel y el botón
+
+    // Tamaño real (m) de un objeto a lo largo de un eje (renderers + rectángulos de UI)
+    static float Extension(Transform t, Vector3 eje)
+    {
+        Limites(t, eje, out float min, out float max);
+        return max > min ? max - min : 0f;
+    }
+
+    static void Limites(Transform t, Vector3 eje, out float min, out float max)
+    {
+        float mn = float.MaxValue, mx = float.MinValue;
+        var esquinas = new Vector3[4];
+        void Punto(Vector3 p) { float d = Vector3.Dot(p, eje); if (d < mn) mn = d; if (d > mx) mx = d; }
+        foreach (var r in t.GetComponentsInChildren<Renderer>(true))
+        {
+            var b = r.bounds;
+            for (int i = 0; i < 8; i++)
+                Punto(b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1)));
+        }
+        foreach (var rt in t.GetComponentsInChildren<RectTransform>(true)) { rt.GetWorldCorners(esquinas); foreach (var e in esquinas) Punto(e); }
+        min = mn; max = mx;
+    }
 
     [MenuItem("Herramientas/Paciente/Crear panel IR A ESCENA 2")]
     static void Menu() { if (Apply()) EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene()); }
@@ -96,11 +120,26 @@ public static class TransicionSetup
         }
         else btn.transform.rotation = panel.transform.rotation;
         var ls = panel.transform.lossyScale;
-        btn.transform.localScale = new Vector3(origen.lossyScale.x / ls.x, origen.lossyScale.y / ls.y, origen.lossyScale.z / ls.z);
+        // Más grande que el botón A (más fácil de presionar) y DEBAJO del panel, para no tapar el texto.
+        btn.transform.localScale = new Vector3(origen.lossyScale.x / ls.x, origen.lossyScale.y / ls.y, origen.lossyScale.z / ls.z) * EscalaBoton;
+        btn.transform.localPosition = Vector3.zero;
         var prt = panel.GetComponent<RectTransform>();
-        float yAbajo = prt ? prt.rect.yMin + prt.rect.height * 0.22f : 0f;
+        float altoBtn = Extension(btn.transform, panel.transform.up);
+        float yAbajo = (prt ? prt.rect.yMin : 0f) - (altoBtn * 0.5f + SeparacionBoton) / Mathf.Max(ls.y, 1e-6f);
         float haciaUsuario = 0.015f / Mathf.Max(ls.z, 1e-6f); // 1,5 cm delante del panel
         btn.transform.localPosition = new Vector3(0f, yAbajo, -haciaUsuario);
+        // El modelo del botón no está centrado en su origen: se corrige con su borde real.
+        if (prt)
+        {
+            var esq = new Vector3[4]; prt.GetWorldCorners(esq);
+            Vector3 up = panel.transform.up, der = panel.transform.right;
+            float panelAbajo = esq.Min(e => Vector3.Dot(e, up));
+            float panelCentroX = esq.Average(e => Vector3.Dot(e, der));
+            Limites(btn.transform, up, out float bMin, out float bMax);
+            Limites(btn.transform, der, out float xMin, out float xMax);
+            btn.transform.position += up * (panelAbajo - SeparacionBoton - bMax) + der * (panelCentroX - (xMin + xMax) * 0.5f);
+        }
+        Debug.Log($"[TRANSICION] Botón INGRESAR: alto={altoBtn:F3} m, ancho={Extension(btn.transform, panel.transform.right):F3} m, debajo del panel.");
 
         // Texto y sin las acciones del botón A (las respuestas se registran por código, pero por si acaso)
         foreach (var tmp in btn.GetComponentsInChildren<TMP_Text>(true)) { tmp.text = "INGRESAR"; tmp.alignment = TextAlignmentOptions.Center; EditorUtility.SetDirty(tmp); }

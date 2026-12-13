@@ -39,6 +39,12 @@ public class DialogflowIntentClientEscenario1 : MonoBehaviour
     public UnityEvent<string> onSubtitle;   // p.ej. para mostrar texto en pantalla
     public UnityEvent onNoMatch;            // la frase no corresponde a ninguna pregunta clínica
 
+    [Header("Conexión (internet inestable)")]
+    [Tooltip("Segundos máximos esperando a Google (token o respuesta). Si se pasa, se usan las palabras clave para no dejar a la paciente callada.")]
+    [SerializeField] float esperaMaximaRed = 5f;
+    [Tooltip("Reintentos si la conexión con Dialogflow falla (p.ej. 'Unable to complete SSL connection').")]
+    [SerializeField] int reintentos = 1;
+
     [Header("Prueba en el Editor")]
     [SerializeField] string testPhrase = "¿Qué la trae por aquí?";
 
@@ -73,7 +79,13 @@ public class DialogflowIntentClientEscenario1 : MonoBehaviour
     {
         if (auth == null || string.IsNullOrWhiteSpace(transcription)) return;
         if (patientAudio != null && patientAudio.isPlaying) return;
-        if (busy) { pendiente = transcription; return; } // se procesa al terminar la actual
+        if (busy)
+        {
+            // Se procesa al terminar la actual. No se pisa una pregunta por el motivo de consulta con un saludo posterior.
+            if (string.IsNullOrWhiteSpace(pendiente) || !PareceMotivoConsulta(pendiente) || PareceMotivoConsulta(transcription))
+                pendiente = transcription;
+            return;
+        }
         // Si antes llegó un pedazo corto sin sentido ("porque"), se une con esta frase ("vino").
         if (!string.IsNullOrEmpty(fragmento) && Time.time - fragmentoHora < VentanaFragmento)
         {
@@ -84,41 +96,71 @@ public class DialogflowIntentClientEscenario1 : MonoBehaviour
         StartCoroutine(DetectIntentRoutine(transcription));
     }
 
+    // El token se pide en paralelo: si tarda, la frase se resuelve igual por palabras clave y el token queda listo para la siguiente.
+    bool pidiendoToken;
+    IEnumerator PedirToken(Action<string> listo)
+    {
+        while (pidiendoToken) yield return null;
+        pidiendoToken = true;
+        string error = null;
+        yield return auth.EnsureToken(e => error = e);
+        pidiendoToken = false;
+        listo(error);
+    }
+
     [ContextMenu("Probar frase de prueba")]
     void RunTestPhrase() => DetectIntent(testPhrase);
 
     IEnumerator DetectIntentRoutine(string text)
     {
         busy = true;
+        float inicio = Time.realtimeSinceStartup;
 
-        string error = null;
-        yield return auth.EnsureToken(e => error = e);
-        if (error != null) { Debug.LogError("[Dialogflow] " + error); busy = false; yield break; }
-
-        string url = $"https://dialogflow.googleapis.com/v2/projects/{auth.ProjectId}/agent/sessions/{sessionId}:detectIntent";
-        var body = new DetectIntentRequest
+        // 1) Token, con tiempo máximo: si Google tarda (internet lento), no se deja esperando a la paciente.
+        string error = null; bool tokenListo = false;
+        StartCoroutine(PedirToken(e => { error = e; tokenListo = true; }));
+        while (!tokenListo && Time.realtimeSinceStartup - inicio < esperaMaximaRed) yield return null;
+        if (!tokenListo || error != null)
         {
-            queryInput = new QueryInput { text = new TextInput { text = text, languageCode = languageCode } }
-        };
-
-        using (var req = new UnityWebRequest(url, "POST"))
+            Debug.LogWarning($"[Dialogflow] Sin conexión con Google ({(tokenListo ? error : $"más de {esperaMaximaRed:0} s")}); se usan palabras clave.");
+            HandleResult(null, text);
+        }
+        else
         {
-            req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(JsonUtility.ToJson(body)));
-            req.downloadHandler = new DownloadHandlerBuffer();
-            req.SetRequestHeader("Content-Type", "application/json; charset=utf-8");
-            req.SetRequestHeader("Authorization", "Bearer " + auth.Token);
-            yield return req.SendWebRequest();
+            // 2) detectIntent, con tiempo máximo y reintento si la conexión falla
+            string url = $"https://dialogflow.googleapis.com/v2/projects/{auth.ProjectId}/agent/sessions/{sessionId}:detectIntent";
+            byte[] cuerpo = Encoding.UTF8.GetBytes(JsonUtility.ToJson(new DetectIntentRequest
+            {
+                queryInput = new QueryInput { text = new TextInput { text = text, languageCode = languageCode } }
+            }));
+            QueryResult resultado = null; bool ok = false;
+            for (int intento = 0; intento <= reintentos && !ok; intento++)
+            {
+                using (var req = new UnityWebRequest(url, "POST"))
+                {
+                    req.uploadHandler = new UploadHandlerRaw(cuerpo);
+                    req.downloadHandler = new DownloadHandlerBuffer();
+                    req.SetRequestHeader("Content-Type", "application/json; charset=utf-8");
+                    req.SetRequestHeader("Authorization", "Bearer " + auth.Token);
+                    req.timeout = Mathf.Max(2, Mathf.CeilToInt(esperaMaximaRed));
+                    yield return req.SendWebRequest();
 
-            if (req.result != UnityWebRequest.Result.Success)
-            {
-                if (req.responseCode == 401) auth.Invalidate();
-                Debug.LogError($"[Dialogflow] detectIntent falló ({req.responseCode}): {req.error}\n{req.downloadHandler.text}");
-                HandleResult(null, text); // sin conexión: aún se puede reconocer por palabras clave
+                    if (req.result == UnityWebRequest.Result.Success)
+                    {
+                        ok = true;
+                        resultado = JsonUtility.FromJson<DetectIntentResponse>(req.downloadHandler.text)?.queryResult;
+                    }
+                    else
+                    {
+                        if (req.responseCode == 401) auth.Invalidate();
+                        bool deRed = req.result == UnityWebRequest.Result.ConnectionError;
+                        Debug.LogWarning($"[Dialogflow] detectIntent falló ({req.responseCode}): {req.error} (intento {intento + 1}/{reintentos + 1})");
+                        if (!deRed) break; // error del servidor/credenciales: reintentar no ayuda
+                        yield return new WaitForSecondsRealtime(0.4f);
+                    }
+                }
             }
-            else
-            {
-                HandleResult(JsonUtility.FromJson<DetectIntentResponse>(req.downloadHandler.text)?.queryResult, text);
-            }
+            HandleResult(ok ? resultado : null, text); // sin conexión: aún se reconoce por palabras clave
         }
 
         busy = false;
