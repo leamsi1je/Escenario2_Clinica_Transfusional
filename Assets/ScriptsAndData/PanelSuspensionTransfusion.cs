@@ -2,6 +2,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using Oculus.Interaction.Input;
+using ControladorMeta = Oculus.Interaction.Input.Controller;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Events;
@@ -28,6 +30,9 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
 
     private const string EscenaObjetivo = "Escena_nueva";
     private const float Ancho = 900f, Alto = 660f, Escala = .00085f;
+    private const float AlcancePuntero = 3f;
+    private static readonly Color RayoLibre = new Color32(101, 190, 238, 175);
+    private static readonly Color RayoObjetivo = new Color32(73, 255, 204, 255);
     private static readonly Color Fondo = new Color32(14, 30, 42, 255);
     private static readonly Color Tarjeta = new Color32(30, 54, 68, 255);
     private static readonly Color Acento = new Color32(31, 130, 139, 255);
@@ -47,6 +52,13 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
     private Action accionPendiente;
     private readonly List<Control> controles = new List<Control>();
     private readonly List<Mano> manos = new List<Mano>();
+    private readonly List<ControladorMeta> controladoresMeta = new List<ControladorMeta>();
+    private readonly Mando[] mandos = {
+        new Mando(Handedness.Left, OVRInput.Controller.LTouch, "Puntero izquierdo"),
+        new Mando(Handedness.Right, OVRInput.Controller.RTouch, "Puntero derecho")
+    };
+    private OVRCameraRig rigXR;
+    private Material materialPuntero;
     private readonly SecuenciaManejoTransfusion secuencia = new SecuenciaManejoTransfusion();
     private bool inicializado;
     private bool mostrarManejoPendiente;
@@ -68,12 +80,33 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
         public Color ColorBase;
     }
 
+    private sealed class Puntero
+    {
+        public string Nombre;
+        public LineRenderer Linea;
+        public Control Objetivo;
+    }
+
+    private sealed class Mando
+    {
+        public readonly Handedness Lado;
+        public readonly OVRInput.Controller Id;
+        public readonly Puntero Visual;
+        public readonly ClickDirigido<Control> Click = new ClickDirigido<Control>();
+
+        public Mando(Handedness lado, OVRInput.Controller id, string nombre)
+        {
+            Lado = lado;
+            Id = id;
+            Visual = new Puntero { Nombre = nombre };
+        }
+    }
+
     private sealed class Mano
     {
         public OVRHand Seguimiento;
-        public OVRSkeleton Esqueleto;
         public readonly PinzaDeliberada<Control> Pinza = new PinzaDeliberada<Control>();
-        public Control Objetivo;
+        public Puntero Visual;
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -130,12 +163,17 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
             enabled = false;
             return;
         }
-        // Estos dos componentes de OVRHand ya pertenecen a las manos del estudiante.
+        // Controller (Interaction SDK) proporciona la pose ergonómica de apuntado.
+        // Conservar los OVRHand como modo alternativo cuando no se usan mandos.
         foreach (GameObject raiz in gameObject.scene.GetRootGameObjects())
+        {
+            controladoresMeta.AddRange(raiz.GetComponentsInChildren<ControladorMeta>(true));
             foreach (OVRHand mano in raiz.GetComponentsInChildren<OVRHand>(true))
-                manos.Add(new Mano { Seguimiento = mano, Esqueleto = mano.GetComponent<OVRSkeleton>() });
-        if (manos.Count == 0)
-            Debug.LogWarning("[PanelSuspension] No se encontraron manos OVR. La prueba del editor sigue disponible.", this);
+                manos.Add(new Mano { Seguimiento = mano, Visual = new Puntero { Nombre = "Puntero " + mano.name } });
+        }
+        rigXR = BuscarEnEscena<OVRCameraRig>();
+        if (controladoresMeta.Count == 0 && rigXR == null && manos.Count == 0)
+            Debug.LogWarning("[PanelSuspension] No se encontraron fuentes XR. La prueba del editor sigue disponible.", this);
         if (dialogo != null) dialogo.onSubtitle.AddListener(AlResponderPaciente);
         infusion.alCompletarAccionManual.AddListener(AlCompletarAccionManual);
         inicializado = true;
@@ -146,6 +184,13 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
     {
         if (dialogo != null) dialogo.onSubtitle.RemoveListener(AlResponderPaciente);
         if (infusion != null) infusion.alCompletarAccionManual.RemoveListener(AlCompletarAccionManual);
+        OcultarPunteros();
+        if (materialPuntero != null) Destroy(materialPuntero);
+    }
+
+    private void OnDisable()
+    {
+        OcultarPunteros();
     }
 
     private void AlResponderPaciente(string respuesta)
@@ -174,7 +219,7 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
         if (!inicializado || Estado != Etapa.EsperandoInterrogatorio || !monitor.EstadoReaccionActivo) return;
         if (!CrearVista("EvaluacionClinica")) return;
         Estado = Etapa.Evaluacion;
-        Encabezado("Evaluación clínica", "Revisa los hallazgos. Apunta y haz pinza para continuar.");
+        Encabezado("Evaluación clínica", "Revisa los hallazgos. Apunta y pulsa el gatillo.");
         var cultura = CultureInfo.GetCultureInfo("es-PE");
         Texto("Funciones vitales", 45, 156, 810, 43, 34, Blanco, FontStyles.Bold);
         Texto("PA   " + monitor.SistolicaActual + "/" + monitor.DiastolicaActual + " mmHg", 45, 215, 405, 52, 36, Blanco);
@@ -194,7 +239,7 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
         if (!CrearVista("AlternativasSuspension")) return;
         Estado = Etapa.Alternativas;
         if (voz != null) voz.FinalizarInterrogatorio();
-        Encabezado("Suspensión de la transfusión", "Apunta a una alternativa y mantén una pinza breve.");
+        Encabezado("Suspensión de la transfusión", "Apunta a una alternativa y pulsa el gatillo.");
         Boton("A. Continuar la transfusión y observar.", 45, 156, 810, 78, Tarjeta, () => Elegir(0));
         Boton("B. Disminuir la velocidad de transfusión.", 45, 246, 810, 78, Tarjeta, () => Elegir(1));
         Boton("C. Suspender inmediatamente la transfusión.", 45, 336, 810, 78, Tarjeta, () => Elegir(2));
@@ -259,7 +304,7 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
         if (!SuspensionConfirmada || Estado != Etapa.Manejo || !monitor.EstadoReaccionActivo) return;
         if (!CrearVista("AccionesClinicas")) return;
         mostrarManejoPendiente = false;
-        Encabezado("Manejo inicial de la reacción", "Selecciona una acción cada vez. Confirma con pinza.");
+        Encabezado("Manejo inicial de la reacción", "Apunta y pulsa el gatillo para elegir una acción.");
         foreach (int indice in OrdenVisual)
         {
             int posicion = Array.IndexOf(OrdenVisual, indice);
@@ -355,7 +400,7 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
             mostrarManejoPendiente = false;
         }
         if (mostrarManejoPendiente && Estado == Etapa.Manejo) MostrarManejo();
-        ActualizarPinzas();
+        ActualizarPunteros();
 #if UNITY_EDITOR
         // Los números sin modificadores son poses de mano del Meta XR Simulator.
         // No deben validar opciones. Ctrl+1..5 es solo una alternativa de prueba.
@@ -391,87 +436,196 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
         siguiente?.Invoke();
     }
 
-    private void ActualizarPinzas()
+    private void ActualizarPunteros()
     {
-        if (vista == null || controles.Count == 0) return;
+        if (vista == null || controles.Count == 0)
+        {
+            OcultarPunteros();
+            return;
+        }
+
         Control confirmada = null;
         bool ambigua = false;
+        bool algunMando = false;
+        foreach (Mando mando in mandos)
+        {
+            bool valido = IntentarPunteroMando(mando, out Pose pose, out bool gatillo);
+            if (valido)
+            {
+                algunMando = true;
+                ActualizarRayo(mando.Visual, new Ray(pose.position, pose.rotation * Vector3.forward));
+            }
+            else OcultarRayo(mando.Visual);
+            Control resultado = mando.Click.Actualizar(valido, gatillo, mando.Visual.Objetivo);
+            RegistrarConfirmacion(resultado, ref confirmada, ref ambigua);
+        }
+
+        // Un mando activo puede generar manos sintéticas en Meta. No permitir
+        // que ese mismo input dispare una segunda selección mediante pinza.
         foreach (Mano mano in manos)
         {
-            bool valida = mano.Seguimiento != null && mano.Seguimiento.isActiveAndEnabled &&
-                mano.Seguimiento.IsTracked && mano.Seguimiento.IsDataValid;
-            mano.Objetivo = valida ? ObjetivoDeMano(mano) : null;
-            bool pinch = valida && mano.Seguimiento.GetFingerIsPinching(OVRHand.HandFinger.Index);
-            Control resultado = mano.Pinza.Actualizar(valida, pinch, mano.Objetivo, Time.unscaledTime);
-            if (resultado != null)
+            OVRHand seguimiento = mano.Seguimiento;
+            bool valida = !algunMando && seguimiento != null && seguimiento.isActiveAndEnabled &&
+                seguimiento.IsTracked && seguimiento.IsDataValid && seguimiento.IsPointerPoseValid &&
+                seguimiento.PointerPose != null;
+            if (valida)
             {
-                if (confirmada != null && confirmada != resultado) ambigua = true;
-                confirmada = resultado;
+                Transform apunta = seguimiento.PointerPose;
+                ActualizarRayo(mano.Visual, new Ray(apunta.position, apunta.forward));
             }
+            else OcultarRayo(mano.Visual);
+            bool pinch = valida && seguimiento.GetFingerIsPinching(OVRHand.HandFinger.Index);
+            Control resultado = mano.Pinza.Actualizar(valida, pinch, mano.Visual.Objetivo, Time.unscaledTime);
+            RegistrarConfirmacion(resultado, ref confirmada, ref ambigua);
         }
+
         foreach (Control control in controles)
         {
             bool apuntado = false;
-            foreach (Mano mano in manos)
-                if (mano.Objetivo == control) { apuntado = true; break; }
-            control.Imagen.color = apuntado ? Color.Lerp(control.ColorBase, Blanco, .19f) : control.ColorBase;
+            foreach (Mando mando in mandos)
+                if (mando.Visual.Objetivo == control) { apuntado = true; break; }
+            if (!apuntado)
+                foreach (Mano mano in manos)
+                    if (mano.Visual.Objetivo == control) { apuntado = true; break; }
+            control.Imagen.color = apuntado ? Color.Lerp(control.ColorBase, RayoObjetivo, .32f) : control.ColorBase;
         }
+
         if (confirmada == null) return;
-        // El simulador puede cerrar ambas manos a la vez. Nunca decidir
-        // arbitrariamente si dos manos tienen botones diferentes como objetivo.
+        // Dos disparos simultáneos sobre opciones diferentes son ambiguos.
+        // Se exige soltar y volver a pulsar, no escoger uno arbitrariamente.
         foreach (Mano mano in manos)
+        {
             if (mano.Pinza.Candidato != null && mano.Pinza.Candidato != confirmada) ambigua = true;
-        foreach (Mano mano in manos) mano.Pinza.Reiniciar();
+            mano.Pinza.Reiniciar();
+        }
+        foreach (Mando mando in mandos) mando.Click.Reiniciar();
         if (!ambigua) Encolar(confirmada.Seleccionar);
     }
 
-    private Control ObjetivoDeMano(Mano mano)
+    private static void RegistrarConfirmacion(Control resultado, ref Control confirmada, ref bool ambigua)
     {
-        // Cerca del panel se usa la punta del índice. La proximidad SOLO
-        // identifica el objetivo; jamás confirma una alternativa.
-        OVRSkeleton esqueleto = mano.Esqueleto;
-        if (esqueleto != null && esqueleto.IsInitialized && esqueleto.IsDataValid && esqueleto.Bones != null)
+        if (resultado == null) return;
+        if (confirmada != null && confirmada != resultado) ambigua = true;
+        confirmada = resultado;
+    }
+
+    private bool IntentarPunteroMando(Mando mando, out Pose pose, out bool gatillo)
+    {
+        // Pose world-space del mismo proveedor usado por Interaction SDK.
+        // Esto conserva el offset de apuntado del mando (también Point & click).
+        foreach (ControladorMeta origen in controladoresMeta)
         {
-            foreach (OVRBone hueso in esqueleto.Bones)
+            if (origen == null || !origen.isActiveAndEnabled || !origen.IsConnected ||
+                !origen.IsPoseValid || origen.Handedness != mando.Lado ||
+                !origen.TryGetPointerPose(out pose)) continue;
+            gatillo = origen.IsButtonUsageAnyActive(ControllerButtonUsage.TriggerButton);
+            return true;
+        }
+
+        // Respaldo para un rig que no incluya el proveedor de Interaction SDK.
+        if (rigXR != null && rigXR.isActiveAndEnabled &&
+            OVRInput.IsControllerConnected(mando.Id) &&
+            OVRInput.GetControllerPositionTracked(mando.Id) &&
+            OVRInput.GetControllerOrientationTracked(mando.Id))
+        {
+            Transform ancla = mando.Lado == Handedness.Left ? rigXR.leftControllerAnchor : rigXR.rightControllerAnchor;
+            if (ancla != null)
             {
-                if (hueso.Id != OVRSkeleton.BoneId.Hand_IndexTip &&
-                    hueso.Id != OVRSkeleton.BoneId.XRHand_IndexTip) continue;
-                if (hueso.Transform == null) continue;
-                Control cercano = ObjetivoCercano(hueso.Transform.position);
-                if (cercano != null) return cercano;
-                break;
+                pose = new Pose(ancla.position, ancla.rotation);
+                gatillo = OVRInput.Get(OVRInput.Button.PrimaryIndexTrigger, mando.Id);
+                return true;
             }
         }
-        // A distancia, apuntar con el rayo de la mano y cerrar el índice/pulgar.
-        if (!mano.Seguimiento.IsPointerPoseValid || mano.Seguimiento.PointerPose == null) return null;
-        Transform apunta = mano.Seguimiento.PointerPose;
-        return ObjetivoDesdeRayo(new Ray(apunta.position, apunta.forward));
+        pose = Pose.identity;
+        gatillo = false;
+        return false;
     }
 
-    private Control ObjetivoCercano(Vector3 punto)
+    private void ActualizarRayo(Puntero puntero, Ray rayo)
     {
-        Control mejor = null;
-        float menor = .07f; // máxima distancia al plano de un botón
-        foreach (Control c in controles)
+        float distancia = AlcancePuntero;
+        puntero.Objetivo = ObjetivoDesdeRayo(rayo, out float contacto);
+        if (puntero.Objetivo != null)
+            distancia = contacto;
+        else
         {
-            Transform t = c.Collider.transform;
-            Vector3 local = t.InverseTransformPoint(punto) - c.Collider.center;
-            Vector3 mitad = c.Collider.size * .5f;
-            if (Mathf.Abs(local.x) > mitad.x || Mathf.Abs(local.y) > mitad.y) continue;
-            float distancia = Mathf.Abs(local.z * t.lossyScale.z);
-            if (distancia < menor) { menor = distancia; mejor = c; }
+            // La línea termina también sobre el fondo del panel cuando no hay
+            // botón bajo el puntero; no se dispara ninguna decisión.
+            var plano = new Plane(vista.transform.forward, vista.transform.position);
+            if (plano.Raycast(rayo, out float t) && t > 0f) distancia = Mathf.Min(distancia, t);
         }
-        return mejor;
+
+        LineRenderer linea = puntero.Linea;
+        if (linea == null)
+        {
+            if (materialPuntero == null)
+            {
+                Shader shader = Resources.Load<Shader>("PanelPuntero");
+                if (shader == null || !shader.isSupported) shader = Shader.Find("Sprites/Default");
+                if (shader == null || !shader.isSupported)
+                {
+                    puntero.Objetivo = null; // No permitir un clic sin puntero visible.
+                    return;
+                }
+                materialPuntero = new Material(shader) { name = "Material puntero panel (runtime)" };
+            }
+            var objeto = new GameObject(puntero.Nombre);
+            objeto.transform.SetParent(transform, false);
+            linea = objeto.AddComponent<LineRenderer>();
+            linea.sharedMaterial = materialPuntero;
+            linea.useWorldSpace = true;
+            linea.positionCount = 2;
+            linea.numCapVertices = 6;
+            linea.alignment = LineAlignment.View;
+            linea.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            linea.receiveShadows = false;
+            linea.sortingOrder = 21;
+            puntero.Linea = linea;
+        }
+
+        Color color = puntero.Objetivo != null ? RayoObjetivo : RayoLibre;
+        float grosor = puntero.Objetivo != null ? .005f : .003f;
+        linea.startColor = color;
+        linea.endColor = color;
+        linea.startWidth = grosor;
+        linea.endWidth = grosor;
+        linea.SetPosition(0, rayo.origin);
+        linea.SetPosition(1, rayo.GetPoint(Mathf.Max(.001f, distancia)));
+        linea.enabled = true;
     }
 
-    private Control ObjetivoDesdeRayo(Ray rayo)
+    private Control ObjetivoDesdeRayo(Ray rayo, out float distancia)
     {
         Control elegido = null;
-        float menor = float.MaxValue;
+        distancia = AlcancePuntero;
+        // La cara visible del Canvas mira hacia el estudiante (-forward).
+        // No permitir activar botones desde atrás del panel.
+        if (Vector3.Dot(rayo.direction, vista.transform.forward) <= 0f) return null;
         foreach (Control c in controles)
-            if (c.Collider != null && c.Collider.Raycast(rayo, out RaycastHit hit, 3f) && hit.distance < menor)
-            { elegido = c; menor = hit.distance; }
+            if (c.Collider != null && c.Collider.Raycast(rayo, out RaycastHit hit, AlcancePuntero)
+                && hit.distance < distancia)
+            { elegido = c; distancia = hit.distance; }
         return elegido;
+    }
+
+    private static void OcultarRayo(Puntero puntero)
+    {
+        if (puntero.Linea != null) puntero.Linea.enabled = false;
+        puntero.Objetivo = null;
+    }
+
+    private void OcultarPunteros()
+    {
+        foreach (Mando mando in mandos)
+        {
+            OcultarRayo(mando.Visual);
+            mando.Click.Reiniciar();
+        }
+        foreach (Mano mano in manos)
+        {
+            OcultarRayo(mano.Visual);
+            mano.Pinza.Reiniciar();
+        }
     }
 
     private void Encolar(Action accion)
@@ -537,7 +691,7 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
     {
         if (vista != null) { vista.SetActive(false); Destroy(vista); vista = null; }
         controles.Clear();
-        foreach (Mano mano in manos) { mano.Pinza.Reiniciar(); mano.Objetivo = null; }
+        OcultarPunteros();
         feedback = null;
         accionPendiente = null;
     }
@@ -591,15 +745,32 @@ public sealed class PanelSuspensionTransfusion : MonoBehaviour
         Image imagen = CrearImagen("Boton_" + etiqueta, x, y, w, h, color);
         Texto(etiqueta, 22, 0, w - 44, h, tamano, Blanco, FontStyles.Bold, imagen.transform, TextAlignmentOptions.MidlineLeft);
         if (accion == null) return; // Decisión ya registrada, sin objetivo seleccionable.
-        // Sin PokeInteractable ni callback de contacto: el collider solo localiza
-        // el botón, y PinzaDeliberada exige gesto nuevo, dirigido y sostenido.
-        var superficie = new GameObject("Objetivo de pinza");
+        // Sin PokeInteractable: el collider solo localiza el objetivo de apuntado.
+        // ClickDirigido valida el gatillo; PinzaDeliberada queda para manos.
+        var superficie = new GameObject("Objetivo del puntero");
         superficie.transform.SetParent(imagen.transform, false);
         superficie.transform.localPosition = new Vector3(w * .5f, -h * .5f, -3f);
         var collider = superficie.AddComponent<BoxCollider>();
         collider.size = new Vector3(w, h, 6f);
         collider.isTrigger = true;
         controles.Add(new Control { Collider = collider, Seleccionar = accion, Imagen = imagen, ColorBase = color });
+    }
+}
+
+/// <summary>Solo confirma el flanco de pulsación del gatillo sobre un objetivo.</summary>
+internal sealed class ClickDirigido<T> where T : class
+{
+    private bool preparado;
+
+    public void Reiniciar() => preparado = false;
+
+    public T Actualizar(bool seguimientoValido, bool pulsado, T objetivo)
+    {
+        if (!seguimientoValido) { Reiniciar(); return null; }
+        if (!pulsado) { preparado = true; return null; }
+        if (!preparado) return null;
+        preparado = false; // Si se pulso fuera, arrastrar el rayo no elige nada.
+        return objetivo;
     }
 }
 

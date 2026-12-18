@@ -61,12 +61,20 @@ coordinadores de prueba de COPIA no se transfieren.
   acción física. Al terminar se muestra CONTINUAR; `alCompletarManejo`
   queda disponible para conectar medicamentos, sin administrarlos ni
   recuperar automáticamente al paciente.
-- Selección manual: apuntar con el índice de la mano cerca del panel o con
-  su rayo, y hacer una pinza nueva de índice/pulgar durante al menos 180 ms.
-  Pasar la mano, mantener una pinza desde antes de mostrar el panel, cambiar
-  de objetivo durante la pinza o perder seguimiento no valida respuestas.
-  Soltar la pinza antes de la siguiente selección. No se utiliza Poke para
-  estos botones ni la pulsación directa del ratón.
+- Selección con mandos: cada controlador activo emite un puntero de línea;
+  se resalta el botón apuntado y se confirma solo al pulsar el gatillo del
+  índice. Pasar el rayo, mantener el gatillo desde un panel anterior,
+  arrastrarlo pulsado o perder tracking no valida nuevas respuestas. Los
+  punteros se ocultan cuando el panel desaparece para mover los reguladores.
+- Meta XR Simulator: seleccionar Controller en Input settings y activar
+  Keyboard and mouse > Point & click; elegir el mando en Action input.
+  Usar el cursor para apuntar y el clic izquierdo para simular el gatillo.
+  Si la línea va desplazada, probar ISDK pointer offset. Se puede alternar a
+  Hand para el movimiento táctil de los reguladores, o probar un mando y
+  una mano (Use same input for both sides desactivado).
+- Como alternativa, en modo de manos, apuntar con el rayo y hacer una pinza
+  nueva de índice/pulgar durante al menos 180 ms. No hay botones Poke ni
+  selección por proximidad. Soltar el gesto antes de elegir otra opción.
 - Solo en el Editor: F8 muestra evaluación después de activar la reacción;
   Enter continúa; Ctrl+1 a Ctrl+5 selecciona por posición visual. Los números
   sin Ctrl quedan libres para las poses de mano del simulador.
@@ -81,8 +89,9 @@ coordinadores de prueba de COPIA no se transfieren.
    repetir la orden no debe reiniciar la muestra. Comprobar paciente y oxímetro.
 5. Comprobar recuperación, navegación de muñeca, tablet y sus cierres.
 6. En rol Student, usar la demostración de reacción local del NetworkManager
-   y F8. Probar mano abierta sobre las alternativas (no selecciona), pinza
-   dirigida, resultado incorrecto y opción válida. Cerrar sangre manualmente.
+   y F8. Probar el puntero de los mandos, resaltar sin pulsar (no selecciona),
+   clic de gatillo, resultado incorrecto y opción válida. Probar la pinza
+   como respaldo. Cerrar sangre manualmente con la mano.
    En el panel de manejo, probar una opción fuera del orden y luego el primer
    paso; comprobar que la selección no abre NaCl por sí sola. Abrir el
    regulador físicamente, comprobar el retorno del panel y completar las cuatro
