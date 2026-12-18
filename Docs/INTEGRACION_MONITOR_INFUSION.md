@@ -26,7 +26,11 @@ de modificar el prefab. No eliminar sus componentes de pintura.
 ## Contrato con el panel
 
 La validación de respuestas y el orden de las acciones pertenecen al panel.
-En el snapshot de ORI integrado no hay un evaluador de las cinco acciones.
+El módulo `PanelSuspensionTransfusion` se instala en `Escena_nueva` para
+el rol Student. Evalúa la suspensión y las cinco decisiones de manejo del
+caso académico. El primer paso requiere confirmar físicamente NaCl; las otras
+cuatro decisiones se registran como selecciones (todavía sin detectores
+físicos). No se simulan ni certifican sus acciones físicas.
 ENVIAR conserva las notificaciones y la recuperación de signos ya conectadas;
 no abre NaCl ni valida por sí mismo una suspensión.
 
@@ -44,6 +48,30 @@ La reacción del monitor no suspende sangre automáticamente. La validación
 tampoco confirma la ejecución del gesto. Los atajos de teclado y los
 coordinadores de prueba de COPIA no se transfieren.
 
+## Panel de manejo inicial
+
+- Al confirmar físicamente el cierre de sangre aparece el panel con cinco
+  opciones en un orden de presentación distinto del orden interno del caso.
+  La decisión incorrecta permite reintentar sin modificar la infusión.
+- La decisión de NaCl autoriza el regulador, oculta el panel y espera
+  `alCompletarAccionManual(RegistroAccionesManuales.AbrirNaCl)`. Solo con
+  NaCl activo y sangre suspendida se registra el primer paso y vuelve la UI.
+- Las cuatro decisiones posteriores se validan secuencialmente y quedan
+  registradas. `alValidarSeleccionManejo` notifica una selección, no una
+  acción física. Al terminar se muestra CONTINUAR; `alCompletarManejo`
+  queda disponible para conectar medicamentos, sin administrarlos ni
+  recuperar automáticamente al paciente.
+- Selección manual: apuntar con el índice de la mano cerca del panel o con
+  su rayo, y hacer una pinza nueva de índice/pulgar durante al menos 180 ms.
+  Pasar la mano, mantener una pinza desde antes de mostrar el panel, cambiar
+  de objetivo durante la pinza o perder seguimiento no valida respuestas.
+  Soltar la pinza antes de la siguiente selección. No se utiliza Poke para
+  estos botones ni la pulsación directa del ratón.
+- Solo en el Editor: F8 muestra evaluación después de activar la reacción;
+  Enter continúa; Ctrl+1 a Ctrl+5 selecciona por posición visual. Los números
+  sin Ctrl quedan libres para las poses de mano del simulador.
+
+
 ## Comprobación en Unity
 
 1. Esperar la importación y comprobar consola y referencias de Paint.
@@ -52,8 +80,13 @@ coordinadores de prueba de COPIA no se transfieren.
 4. Pulsar INDUCIR FIEBRE: comprobar cambio de perfil, muestras y gráficas;
    repetir la orden no debe reiniciar la muestra. Comprobar paciente y oxímetro.
 5. Comprobar recuperación, navegación de muñeca, tablet y sus cierres.
-6. Cuando el panel tenga su evaluador conectado, probar autorización y gesto
-   por separado: cierre de sangre y, después, apertura de NaCl.
+6. En rol Student, usar la demostración de reacción local del NetworkManager
+   y F8. Probar mano abierta sobre las alternativas (no selecciona), pinza
+   dirigida, resultado incorrecto y opción válida. Cerrar sangre manualmente.
+   En el panel de manejo, probar una opción fuera del orden y luego el primer
+   paso; comprobar que la selección no abre NaCl por sí sola. Abrir el
+   regulador físicamente, comprobar el retorno del panel y completar las cuatro
+   selecciones en orden hasta CONTINUAR.
 7. Revisar posición de pantalla, enganche, sonda de 5 mm y colisiones en el
    Editor y en Quest. Probar también los dos roles si se utiliza Fusion.
 
