@@ -52,7 +52,7 @@ public class EtapaMedicamentos : MonoBehaviour
 
     [Header("Registro")]
     public bool registrarEnArchivo = true;
-    public const string ArchivoRegistro = "respuestas_escenario2_medicamentos.jsonl";
+    public const string ArchivoRegistro = "respuestas_escenario2.jsonl";
 
     public UnityEvent alRecuperarse = new UnityEvent();
 
